@@ -4,3 +4,4 @@ __pycache__/
 sent.json
 logs/
 inbox_run.json
+checks.json

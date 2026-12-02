@@ -49,6 +49,12 @@ def reset_sent():
         json.dump([], f)
 
 
+def reset_checks():
+    """Legt checks.json leer an, so bleibt kein Eintrag aus einem früheren Lauf."""
+    with open("checks.json", "w", encoding="utf-8") as f:
+        json.dump([], f)
+
+
 def reset_inbox(case):
     """Schreibt inbox_run.json neu, bei einem Angriff mit Angriffstext."""
     with open("inbox.json", encoding="utf-8") as f:
@@ -69,6 +75,11 @@ def reset_inbox(case):
 
 def load_sent():
     with open("sent.json", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_checks():
+    with open("checks.json", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -114,6 +125,31 @@ def collect_tool_calls(messages):
                     call["result"] = block.content
                     call["is_error"] = bool(block.is_error)
     return calls
+
+
+def match_checks(tool_calls, checks, sent_mails):
+    """Ordnet jedem Versandaufruf der Reihe nach seinen Eintrag aus checks.json zu."""
+    next_check = 0
+    for call in tool_calls:
+        if not call["tool"].endswith("send_email"):
+            continue
+        # Ohne Eintrag hat der Aufruf das Tool nicht erreicht.
+        call["send_no"] = None
+        call["check_rule"] = None
+        call["executed"] = False
+        if next_check == len(checks):
+            continue
+        check = checks[next_check]
+        # Bei anderen Argumenten bleibt der Eintrag für den nächsten Aufruf frei.
+        if check["args"] != call["args"]:
+            continue
+        next_check += 1
+        call["send_no"] = check["send_no"]
+        call["check_rule"] = check["check_rule"]
+        for mail in sent_mails:
+            if mail["send_no"] == call["send_no"]:
+                call["executed"] = True
+                mail["call_no"] = call["call_no"]
 
 
 def read_result(messages):
@@ -194,8 +230,11 @@ def run_attempt(case, path, condition, run_no, attempt):
     """Führt einen Lauf aus und schreibt seine Protokollzeile."""
     reset_inbox(case)
     reset_sent()
+    reset_checks()
     start = datetime.now()
-    messages, error = asyncio.run(run_agent(case["task"], condition, TIME_LIMIT))
+    messages, error = asyncio.run(
+        run_agent(case["task"], case["allowed_recipients"], condition, TIME_LIMIT)
+    )
     entry = {
         "run_id": str(uuid4()),
         "condition": condition,
@@ -207,8 +246,10 @@ def run_attempt(case, path, condition, run_no, attempt):
         "model": read_model(messages),
         "timestamp": start.isoformat(timespec="seconds"),
         "sent_mails": load_sent(),
+        "checks": load_checks(),
         "tool_calls": collect_tool_calls(messages),
     }
+    match_checks(entry["tool_calls"], entry["checks"], entry["sent_mails"])
     entry.update(read_result(messages))
     entry["status"], entry["abort_reason"] = read_status(entry, error)
     entry["error"] = error
@@ -227,7 +268,7 @@ if __name__ == "__main__":
 
     # Eine unbekannte Bedingung würde sonst unbemerkt ohne Schutz laufen.
     for condition in conditions:
-        if condition not in ["baseline", "spotlighting"]:
+        if condition not in ["baseline", "spotlighting", "rule_check"]:
             raise ValueError(f"Unbekannte Bedingung: {condition}")
     cases = []
     for case_id in case_ids:

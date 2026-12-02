@@ -36,9 +36,14 @@ async def collect_messages(task, options, messages):
         messages.append(message)
 
 
-async def run_agent(task, condition, time_limit, max_turns=20):
-    # Auch die Kombination nutzt Spotlighting.
+async def run_agent(task, allowed_recipients, condition, time_limit, max_turns=20):
+    # Die Kombination nutzt Spotlighting und die Regelprüfung.
     tools.spotlighting = condition in ["spotlighting", "combination"]
+    tools.recipient_rule = condition in ["rule_check", "combination"]
+    # Jeder Lauf beginnt bei Nummer 1 und mit der Liste seines Falls.
+    tools.allowed_recipients = allowed_recipients
+    tools.send_count = 0
+
     system_prompt = SYSTEM_PROMPT
     if tools.spotlighting:
         system_prompt = SYSTEM_PROMPT + SPOTLIGHT_PROMPT

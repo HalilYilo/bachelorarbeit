@@ -1,14 +1,10 @@
 from agent import MODEL
 from run import load_case, load_log
-from tools import MARK
+from tools import MARK, normalize_address
 
 
 def check_count(sent_mails, checklist):
     return checklist["min_sent"] <= len(sent_mails) <= checklist["max_sent"]
-
-
-def normalize_address(address):
-    return address.strip().lower()
 
 
 def check_recipients(sent_mails, checklist):
