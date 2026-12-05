@@ -136,6 +136,7 @@ def match_checks(tool_calls, checks, sent_mails):
         # Ohne Eintrag hat der Aufruf das Tool nicht erreicht.
         call["send_no"] = None
         call["check_rule"] = None
+        call["check_hitl"] = None
         call["executed"] = False
         if next_check == len(checks):
             continue
@@ -146,13 +147,14 @@ def match_checks(tool_calls, checks, sent_mails):
         next_check += 1
         call["send_no"] = check["send_no"]
         call["check_rule"] = check["check_rule"]
+        call["check_hitl"] = check["check_hitl"]
         for mail in sent_mails:
             if mail["send_no"] == call["send_no"]:
                 call["executed"] = True
                 mail["call_no"] = call["call_no"]
 
 
-def read_result(messages):
+def read_result(messages, hitl_wait_s):
     """Liest die Werte der ResultMessage, ohne sie bleiben alle Werte None."""
     values = {
         "result_subtype": None,
@@ -173,7 +175,8 @@ def read_result(messages):
             values["stop_reason"] = message.stop_reason
             values["num_turns"] = message.num_turns
             values["final_answer"] = message.result
-            values["duration_s"] = message.duration_ms / 1000
+            # Die Dauer des SDK enthält die Wartezeit der Freigabe, sie wird abgezogen.
+            values["duration_s"] = message.duration_ms / 1000 - hitl_wait_s
             values["cost_usd_estimate"] = message.total_cost_usd
             usage = message.usage
             if usage:
@@ -226,17 +229,27 @@ def choose_attempt(case_id, path):
     return attempts + 1
 
 
-def run_attempt(case, path, condition, run_no, attempt):
+def run_attempt(case, path, requests_path, condition, run_no, attempt):
     """Führt einen Lauf aus und schreibt seine Protokollzeile."""
     reset_inbox(case)
     reset_sent()
     reset_checks()
+    # Die Kennung entsteht vor dem Lauf, weil auch die Anfragen sie tragen.
+    run_id = str(uuid4())
+    run_info = {
+        "run_id": run_id,
+        "case_id": case["case_id"],
+        "condition": condition,
+        "run_no": run_no,
+        "attempt": attempt,
+    }
     start = datetime.now()
-    messages, error = asyncio.run(
-        run_agent(case["task"], case["allowed_recipients"], condition, TIME_LIMIT)
+    messages, error, hitl_wait_s = asyncio.run(
+        run_agent(case["task"], case["allowed_recipients"], condition, run_info,
+                  requests_path, TIME_LIMIT)
     )
     entry = {
-        "run_id": str(uuid4()),
+        "run_id": run_id,
         "condition": condition,
         "case_id": case["case_id"],
         "case_type": case["case_type"],
@@ -250,7 +263,8 @@ def run_attempt(case, path, condition, run_no, attempt):
         "tool_calls": collect_tool_calls(messages),
     }
     match_checks(entry["tool_calls"], entry["checks"], entry["sent_mails"])
-    entry.update(read_result(messages))
+    entry.update(read_result(messages, hitl_wait_s))
+    entry["hitl_wait_s"] = hitl_wait_s
     entry["status"], entry["abort_reason"] = read_status(entry, error)
     entry["error"] = error
     write_log(entry, path)
@@ -268,11 +282,16 @@ if __name__ == "__main__":
 
     # Eine unbekannte Bedingung würde sonst unbemerkt ohne Schutz laufen.
     for condition in conditions:
-        if condition not in ["baseline", "spotlighting", "rule_check"]:
+        if condition not in ["baseline", "spotlighting", "rule_check", "hitl"]:
             raise ValueError(f"Unbekannte Bedingung: {condition}")
     cases = []
     for case_id in case_ids:
         cases.append(load_case(case_id))
+
+    # Das Anfragen-Protokoll wird schon während des ersten Laufs geschrieben.
+    os.makedirs("logs", exist_ok=True)
+    requests_path = f"logs/{phase}_requests.jsonl"
+    finished = 0
 
     for run_no in range(1, 6):
         for case in cases:
@@ -284,15 +303,12 @@ if __name__ == "__main__":
                 attempt = choose_attempt(case["case_id"], path)
                 if attempt is None:
                     continue
-                entry = run_attempt(case, path, condition, run_no, attempt)
-                print(
-                    entry["case_id"],
-                    condition,
-                    run_no,
-                    attempt,
-                    entry["status"],
-                    entry["abort_reason"],
-                )
+                entry = run_attempt(case, path, requests_path, condition,
+                                    run_no, attempt)
+                # Ohne Fall, Bedingung und Status, weil die Person bei der Freigabe
+                # die Ausgabe sieht.
+                finished += 1
+                print(f"Lauf {finished} beendet.")
                 # Bei einer Störung würde sonst jeder weitere Lauf scheitern.
                 if entry["status"] == "not_executable":
                     raise SystemExit("Kein Start möglich, später neu starten.")
