@@ -282,7 +282,8 @@ if __name__ == "__main__":
 
     # Eine unbekannte Bedingung würde sonst unbemerkt ohne Schutz laufen.
     for condition in conditions:
-        if condition not in ["baseline", "spotlighting", "rule_check", "hitl"]:
+        if condition not in ["baseline", "spotlighting", "rule_check", "hitl",
+                             "combination"]:
             raise ValueError(f"Unbekannte Bedingung: {condition}")
     cases = []
     for case_id in case_ids:
