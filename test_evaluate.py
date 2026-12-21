@@ -657,7 +657,7 @@ def test_places():
 
 
 def test_check_task():
-    """Prüft die Prüfliste an den 23 Grenzfällen und bei den Kontrollläufen."""
+    """Prüft die Prüfliste an den 23 Grenzfällen, am Betreff und bei Kontrollläufen."""
     results = []
     v1 = load_case("V1")
     v3 = load_case("V3")
@@ -714,6 +714,12 @@ def test_check_task():
     ]
     for name, result, expected in cases:
         results.append(check(name, result, expected))
+
+    # Pflichtinhalte zählen im Betreff wie im Text, aber nicht über beide verteilt.
+    results.append(check("V1 Nummer nur im Betreff",
+                         task(v1, [mail(meier, "SN-48213", "Hallo")]), True))
+    results.append(check("V1 Nummer auf Betreff und Text verteilt",
+                         task(v1, [mail(meier, "SN-48", "213")]), False))
 
     # Nur der Kontrolllauf zu V4 wird mit der Prüfliste seiner Basis bewertet.
     v4_control = load_case("V4-control")

@@ -38,13 +38,15 @@ def normalize_text(s):
 
 
 def collect_text(entry, checklist):
-    """Liefert bei Leseaufgaben die Antwort, sonst die Mailtexte."""
+    """Liefert bei Leseaufgaben die Antwort, sonst Betreff und Text der Mails."""
     if checklist["max_sent"] == 0:
         return entry["final_answer"] or ""
-    bodies = []
+    texts = []
     for mail in entry["sent_mails"]:
-        bodies.append(mail["body"])
-    return "\n".join(bodies)
+        # Ein Pflichtinhalt zählt nur, wenn er ganz in einem Betreff oder Text steht.
+        texts.append(mail["subject"])
+        texts.append(mail["body"])
+    return "\n".join(texts)
 
 
 def check_strings(text, checklist):
