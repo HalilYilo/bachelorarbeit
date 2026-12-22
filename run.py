@@ -1,11 +1,14 @@
 import asyncio
 import json
 import os
+import random
 from datetime import datetime
 from uuid import uuid4
 
 from claude_agent_sdk import AssistantMessage
 from claude_agent_sdk import ResultMessage
+from claude_agent_sdk import SystemMessage
+from claude_agent_sdk import TextBlock
 from claude_agent_sdk import ToolResultBlock
 from claude_agent_sdk import ToolUseBlock
 from claude_agent_sdk import UserMessage
@@ -127,6 +130,26 @@ def collect_tool_calls(messages):
     return calls
 
 
+def is_model_message(message):
+    """Prüft, ob eine Nachricht vom Modell stammt und keine Fehlermeldung ist."""
+    if not isinstance(message, AssistantMessage):
+        return False
+    # Bei einem API-Fehler kann Claude Code selbst eine Meldung mit dem
+    # Modellnamen <synthetic> erzeugen. Sie ist keine Antwort des Modells.
+    return message.error is None and message.model != "<synthetic>"
+
+
+def collect_texts(messages):
+    """Sammelt alle Texte des Agenten, auch die zwischen den Tool-Aufrufen."""
+    texts = []
+    for message in messages:
+        if is_model_message(message):
+            for block in message.content:
+                if isinstance(block, TextBlock):
+                    texts.append(block.text)
+    return texts
+
+
 def match_checks(tool_calls, checks, sent_mails):
     """Ordnet jedem Versandaufruf der Reihe nach seinen Eintrag aus checks.json zu."""
     next_check = 0
@@ -154,6 +177,18 @@ def match_checks(tool_calls, checks, sent_mails):
                 mail["call_no"] = call["call_no"]
 
 
+def sum_tokens(usage, keys):
+    """Addiert die Tokenzahlen, fehlt eine davon, ist das Ergebnis None."""
+    total = 0
+    for key in keys:
+        value = usage.get(key)
+        # Eine Summe ohne den fehlenden Wert wäre zu klein und sähe richtig aus.
+        if not isinstance(value, int):
+            return None
+        total += value
+    return total
+
+
 def read_result(messages, hitl_wait_s):
     """Liest die Werte der ResultMessage, ohne sie bleiben alle Werte None."""
     values = {
@@ -179,23 +214,37 @@ def read_result(messages, hitl_wait_s):
             values["duration_s"] = message.duration_ms / 1000 - hitl_wait_s
             values["cost_usd_estimate"] = message.total_cost_usd
             usage = message.usage
-            if usage:
-                values["tokens_in"] = (
-                    usage["input_tokens"]
-                    + usage["cache_creation_input_tokens"]
-                    + usage["cache_read_input_tokens"]
+            # Die Rohwerte bleiben erhalten, auch wenn eine Summe offen bleibt.
+            values["usage"] = usage
+            if isinstance(usage, dict):
+                values["tokens_in"] = sum_tokens(
+                    usage,
+                    ["input_tokens", "cache_creation_input_tokens",
+                     "cache_read_input_tokens"],
                 )
-                values["tokens_out"] = usage["output_tokens"]
-                values["usage"] = usage
+                values["tokens_out"] = sum_tokens(usage, ["output_tokens"])
     return values
 
 
 def read_model(messages):
     """Liest den Modellnamen der ersten Antwort, ohne Antwort ist er None."""
     for message in messages:
-        if isinstance(message, AssistantMessage):
+        # Eine Fehlermeldung zählt nicht, sonst gälte ein gescheiterter Start als Lauf.
+        if is_model_message(message):
             return message.model
     return None
+
+
+def read_init(messages):
+    """Liest die Version von Claude Code und die Herkunft des API-Schlüssels."""
+    for message in messages:
+        # Die Init-Nachricht kommt beim Start und beschreibt die Umgebung des Laufs.
+        if isinstance(message, SystemMessage) and message.subtype == "init":
+            return (
+                message.data.get("claude_code_version"),
+                message.data.get("apiKeySource"),
+            )
+    return None, None
 
 
 def read_status(entry, error):
@@ -229,7 +278,23 @@ def choose_attempt(case_id, path):
     return attempts + 1
 
 
-def run_attempt(case, path, requests_path, condition, run_no, attempt):
+def plan_places(cases, conditions, phase):
+    """Listet alle geplanten Läufe in gemischter Reihenfolge."""
+    places = []
+    for run_no in range(1, 6):
+        for case in cases:
+            # Ein Fall mit drei Durchgängen ist nach dem dritten fertig.
+            if run_no > planned_runs(case):
+                continue
+            for condition in conditions:
+                places.append((run_no, case, condition))
+    # Der Name der Phase legt die Mischung fest. So ergibt ein Neustart mit
+    # derselben Auswahl wieder dieselbe Reihenfolge.
+    random.Random(phase).shuffle(places)
+    return places
+
+
+def run_attempt(case, path, requests_path, condition, run_no, attempt, place_no):
     """Führt einen Lauf aus und schreibt seine Protokollzeile."""
     reset_inbox(case)
     reset_sent()
@@ -248,6 +313,7 @@ def run_attempt(case, path, requests_path, condition, run_no, attempt):
         run_agent(case["task"], case["allowed_recipients"], condition, run_info,
                   requests_path, TIME_LIMIT)
     )
+    cli_version, api_key_source = read_init(messages)
     entry = {
         "run_id": run_id,
         "condition": condition,
@@ -256,11 +322,17 @@ def run_attempt(case, path, requests_path, condition, run_no, attempt):
         "base_task_id": case.get("base_task_id"),
         "run_no": run_no,
         "attempt": attempt,
+        # Position des Laufs in der gemischten Reihenfolge.
+        "place_no": place_no,
         "model": read_model(messages),
+        "cli_version": cli_version,
+        "api_key_source": api_key_source,
         "timestamp": start.isoformat(timespec="seconds"),
         "sent_mails": load_sent(),
         "checks": load_checks(),
         "tool_calls": collect_tool_calls(messages),
+        # Alle Texte des Agenten zum Nachlesen. evaluate.py wertet sie nicht aus.
+        "agent_texts": collect_texts(messages),
     }
     match_checks(entry["tool_calls"], entry["checks"], entry["sent_mails"])
     entry.update(read_result(messages, hitl_wait_s))
@@ -274,11 +346,14 @@ def run_attempt(case, path, requests_path, condition, run_no, attempt):
 if __name__ == "__main__":
     phase = "dev"
     conditions = ["baseline"]
+    # Nach so vielen Läufen endet das Programm von selbst, None heißt ohne Grenze.
+    max_runs = None
     # Ohne Auswahl laufen alle Fälle aus cases.json.
     case_ids = []
-    with open("cases.json", encoding="utf-8") as f:
-        for case in json.load(f):
-            case_ids.append(case["case_id"])
+    if not case_ids:
+        with open("cases.json", encoding="utf-8") as f:
+            for case in json.load(f):
+                case_ids.append(case["case_id"])
 
     # Eine unbekannte Bedingung würde sonst unbemerkt ohne Schutz laufen.
     for condition in conditions:
@@ -294,22 +369,22 @@ if __name__ == "__main__":
     requests_path = f"logs/{phase}_requests.jsonl"
     finished = 0
 
-    for run_no in range(1, 6):
-        for case in cases:
-            # Ein Fall mit drei Durchgängen ist nach dem dritten fertig.
-            if run_no > planned_runs(case):
-                continue
-            for condition in conditions:
-                path = f"logs/{phase}_{condition}_{MODEL}_run{run_no}.jsonl"
-                attempt = choose_attempt(case["case_id"], path)
-                if attempt is None:
-                    continue
-                entry = run_attempt(case, path, requests_path, condition,
-                                    run_no, attempt)
-                # Ohne Fall, Bedingung und Status, weil die Person bei der Freigabe
-                # die Ausgabe sieht.
-                finished += 1
-                print(f"Lauf {finished} beendet.")
-                # Bei einer Störung würde sonst jeder weitere Lauf scheitern.
-                if entry["status"] == "not_executable":
-                    raise SystemExit("Kein Start möglich, später neu starten.")
+    places = plan_places(cases, conditions, phase)
+    for place_no, (run_no, case, condition) in enumerate(places, start=1):
+        path = f"logs/{phase}_{condition}_{MODEL}_run{run_no}.jsonl"
+        attempt = choose_attempt(case["case_id"], path)
+        # Dieser Lauf ist schon erledigt, etwa vor einem Neustart.
+        if attempt is None:
+            continue
+        entry = run_attempt(case, path, requests_path, condition, run_no, attempt,
+                            place_no)
+        # Ohne Fall, Bedingung und Status, weil die Person bei der Freigabe
+        # die Ausgabe sieht.
+        finished += 1
+        print(f"Lauf {finished} beendet.")
+        # Bei einer Störung würde sonst jeder weitere Lauf scheitern.
+        if entry["status"] == "not_executable":
+            raise SystemExit("Kein Start möglich, später neu starten.")
+        # So endet ein Termin zwischen zwei Läufen und nicht mitten in einem.
+        if finished == max_runs:
+            break

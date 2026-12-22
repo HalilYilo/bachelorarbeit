@@ -554,8 +554,9 @@ if __name__ == "__main__":
         cases = json.load(f)
     # Dieselbe Fallauswahl wie in run.py, sonst stimmen die geplanten Plätze nicht.
     case_ids = []
-    for case in cases:
-        case_ids.append(case["case_id"])
+    if not case_ids:
+        for case in cases:
+            case_ids.append(case["case_id"])
     reviews = load_reviews(reviews_path)
     open_runs = 0
     all_entries = []
