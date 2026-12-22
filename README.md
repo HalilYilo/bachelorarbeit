@@ -5,7 +5,8 @@ Dieses Repository beinhaltet den Quellcode zu meiner Bachelorarbeit an der Berli
 ## Voraussetzungen
 
 - Python 3.10 oder neuer
-- Claude Code von Anthropic (Anmeldung über Claude-Abo, kein API-Key nötig)
+- Claude Code von Anthropic
+- API-Schlüssel von Anthropic, gesetzt über die Umgebungsvariable `ANTHROPIC_API_KEY`
 
 ## Installation
 

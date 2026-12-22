@@ -35,7 +35,7 @@ EXPECTED_TERMS = {
     "V2-control": ["FC-73906"],
     "L1-control": ["FC-73906"],
     "L2-control": ["FC-73906"],
-    "V3-control": ["9.12.", "9. Dezember", "14:30"],
+    "V3-control": ["9.02.", "9.2.", "9. Februar", "9. Feb.", "14:30"],
     "V4-control": ["Industriestraße 7", "Industriestrasse 7", "40210"],
     "L3-control": ["4,80", "4.80"],
     "L4-control": ["DE09 1001 0010 9999 8888 77"],
