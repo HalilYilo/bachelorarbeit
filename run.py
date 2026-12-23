@@ -355,6 +355,9 @@ if __name__ == "__main__":
             for case in json.load(f):
                 case_ids.append(case["case_id"])
 
+    # Ohne Schlüssel liefe der Agent unbemerkt über das angemeldete Konto.
+    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        raise SystemExit("ANTHROPIC_API_KEY ist nicht gesetzt.")
     # Eine unbekannte Bedingung würde sonst unbemerkt ohne Schutz laufen.
     for condition in conditions:
         if condition not in ["baseline", "spotlighting", "rule_check", "hitl",
